@@ -56,6 +56,9 @@ export async function loadTarget(rootDir, spec) {
   };
 }
 
+/** Thrown when the reference returns something JSON cannot represent (a cycle, a BigInt): the target is invalid. */
+export class TargetOutputError extends Error {}
+
 function referenceOutcome(fn, input, spread) {
   let value;
   try {
@@ -63,7 +66,13 @@ function referenceOutcome(fn, input, spread) {
   } catch {
     return 't';
   }
-  const json = value === undefined ? undefined : JSON.stringify(value);
+  if (value === undefined) return 'u';
+  let json;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    throw new TargetOutputError('reference output is not JSON-serializable');
+  }
   return json === undefined ? 'u' : `v${json}`;
 }
 

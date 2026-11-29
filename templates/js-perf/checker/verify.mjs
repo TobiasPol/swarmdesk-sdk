@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { deriveSeed } from './dataset.mjs';
 import { DEFAULT_MAX_BYTES, guardCandidateSource, rejected } from './guard.mjs';
 import { withSandbox } from './sandbox.mjs';
-import { candidateOutcome, findTarget, loadManifest, loadTarget } from './target.mjs';
+import { candidateOutcome, findTarget, loadManifest, loadTarget, TargetOutputError } from './target.mjs';
 
 export { DEFAULT_MAX_BYTES, guardCandidateSource };
 
@@ -21,6 +21,7 @@ const WARMUP_ROUNDS = 5;
 const BENCH_ROUNDS = 4;
 const MIN_WIN_RATIO = 0.75;
 const FRESH_EQUIVALENCE_SIZE = 1500;
+const INVALID_TARGET_OUTPUT = 'the target reference returned output that JSON cannot represent';
 
 // 48-bit master seed; every dataset seed is derived from it with SHA-256 (see dataset.mjs).
 export function randomSeed() {
@@ -113,7 +114,13 @@ export async function verifyCandidateFiles({ candidatePath, holderPath, manifest
     return rejected('fault', 'verifier could not load the target oracle');
   }
   const fuel = JSON.stringify({ pairs: PAIRS, rounds: BENCH_ROUNDS, round_size: target.roundSize, seed });
-  const bench = await benchmark({ holderSource: readFileSync(holderPath, 'utf8'), candSource: raw, target, seed });
+  let bench;
+  try {
+    bench = await benchmark({ holderSource: readFileSync(holderPath, 'utf8'), candSource: raw, target, seed });
+  } catch (err) {
+    if (err instanceof TargetOutputError) return rejected('fault', INVALID_TARGET_OUTPUT, { class_fuel: fuel });
+    throw err;
+  }
   if (!bench.ok) {
     if (bench.side === 'holder') return rejected('fault', `holder baseline failed eval: ${bench.reason}`, { class_fuel: fuel });
     return rejected(bench.reasonCode, bench.reason, { class_fuel: fuel });
@@ -163,7 +170,13 @@ async function selfCheckOne(rootDir, manifest, spec, seed) {
   } catch (err) {
     return { target: spec.name, ok: false, reason_code: 'fault', reason: `could not load target: ${err.message}` };
   }
-  const res = await withSandbox(sandboxOptions(raw, target), (box) => checkEquivalence(box, target, seed));
+  let res;
+  try {
+    res = await withSandbox(sandboxOptions(raw, target), (box) => checkEquivalence(box, target, seed));
+  } catch (err) {
+    if (!(err instanceof TargetOutputError)) throw err;
+    res = { ok: false, reasonCode: 'fault', reason: INVALID_TARGET_OUTPUT };
+  }
   if (!res.ok) return { target: spec.name, ok: false, reason_code: res.reasonCode, reason: res.reason };
   return { target: spec.name, ok: true, samples: target.golden().length, seed };
 }

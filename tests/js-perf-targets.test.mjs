@@ -72,3 +72,35 @@ test('outcomes must match exactly: throws, undefined and the JSON text of values
   const codes = res.results.map((r) => (r.ok ? 'ok' : r.reason_code));
   assert.deepEqual(codes, ['ok', 'wrong_answer', 'trapped', 'wrong_answer']);
 });
+
+test('a reference that returns output JSON cannot represent is a fault, not a crash', async () => {
+  const dir = mkdtempSync(join(tmp, 'cyclic-'));
+  mkdirSync(join(dir, 'targets/g'), { recursive: true });
+  writeFileSync(
+    join(dir, 'targets/g/reference.mjs'),
+    'export function g(x) { if (x === 3) { const o = { x }; o.self = o; return o; } return { x }; }\n',
+  );
+  writeFileSync(
+    join(dir, 'targets/g/dataset.mjs'),
+    'export function golden() { return [1, 2, 3]; }\nexport function fresh(seed, size = 20) { return Array.from({ length: size }, (_, i) => i % 5); }\n',
+  );
+  const holder = 'export function g(x) { return { x }; }\n';
+  writeFileSync(join(dir, 'targets/g/candidate.mjs'), holder);
+  const manifest = join(dir, 'targets.json');
+  writeFileSync(manifest, JSON.stringify({ problem: 'cyclic', targets: [{ name: 'g', file_path: 'targets/g/candidate.mjs', export: 'g' }] }));
+
+  const self = await verifySelfCheck(manifest, { seed: 3 });
+  assert.deepEqual([self.ok, self.results[0].reason_code], [false, 'fault']);
+
+  const candidatePath = join(dir, 'cand.mjs');
+  writeFileSync(candidatePath, holder);
+  const v = await verifyCandidateFiles({
+    candidatePath,
+    holderPath: join(dir, 'targets/g/candidate.mjs'),
+    manifestPath: manifest,
+    targetName: 'g',
+    seed: 3,
+  });
+  assert.deepEqual([v.verdict, v.reason_code], ['REJECTED', 'fault']);
+  assert.match(v.reason, /JSON cannot represent/);
+});
